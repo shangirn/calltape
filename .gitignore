@@ -1,0 +1,10 @@
+.venv/
+.idea/
+.DS_Store
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+dist/
+*.db
+*.db-shm
+*.db-wal

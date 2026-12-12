@@ -1,0 +1,60 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "calltape"
+dynamic = ["version"]
+description = "Record the arguments, call stack, output and timing of Python function calls."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "shangirn" }]
+keywords = ["tracing", "debugging", "profiling", "logging"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Debuggers",
+]
+dependencies = []
+
+[project.urls]
+Repository = "https://github.com/shangirn/calltape"
+Issues = "https://github.com/shangirn/calltape/issues"
+Changelog = "https://github.com/shangirn/calltape/blob/main/CHANGELOG.md"
+
+[project.scripts]
+calltape = "calltape.cli:main"
+
+[dependency-groups]
+dev = ["pytest", "hatchling", "ruff"]
+
+[tool.hatch.version]
+path = "src/calltape/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/calltape"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"calltape.pth" = "calltape.pth"  # the startup hook
+
+[tool.hatch.build.targets.sdist]
+only-include = ["src", "tests", "docs", "calltape.pth", "README.md", "CHANGELOG.md", "CONTRIBUTING.md", "LICENSE"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["E501"]
