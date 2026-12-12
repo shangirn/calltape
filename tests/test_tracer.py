@@ -116,7 +116,8 @@ def test_async_tasks_do_not_mix(trace):
         if c.name != "main":
             assert c.task == {"a": "A", "b": "B"}[c.args.get("name") or c.args.get("x")]
     assert t.one("main").status == "returned"
-    assert t.all("leaf")[0].duration >= 15e6 > t.all("leaf")[0].active
+    leaf = t.all("leaf")[0]
+    assert leaf.duration - leaf.active >= 15e6  # waiting is not active time
 
 
 def test_cancelled_task_and_async_generator(trace):
@@ -159,11 +160,15 @@ def test_timing(trace):
         import time
         def child(): time.sleep(0.05)
         def parent(): time.sleep(0.02); child()
+        start = time.perf_counter_ns()
         parent()
+        print(time.perf_counter_ns() - start)
         """)
     parent, child = t.one("parent"), t.one("child")
-    assert 50e6 <= child.duration < 90e6
-    assert 20e6 <= parent.active - child.active < 45e6
+    # Sleeps can take much longer than asked on a busy machine, so compare with the program's own clock.
+    total = int(t.stdout)
+    assert 50e6 <= child.active <= child.duration < parent.duration <= total
+    assert 20e6 <= parent.active - child.active <= total - 50e6
 
 
 def test_deep_recursion_still_ends_the_same_way(trace):

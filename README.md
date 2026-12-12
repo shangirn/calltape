@@ -84,7 +84,7 @@ Without `--db`, a run stays in memory for 30 minutes after the program ends. For
 
 A separate process holds the recording. Each event is handed to the operating system as it happens, so calls are kept even after `kill -9` or a segmentation fault. The function that crashed is shown as `INTERRUPTED`, with its arguments.
 
-If that process falls behind, your program waits for it very briefly (50 ms at most). After that, whole calls are dropped, and the views say how many.
+If that process falls behind, your program waits for it very briefly (250 ms at most). After that, whole calls are dropped, and the views say how many.
 
 ## Privacy
 

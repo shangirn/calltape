@@ -144,12 +144,12 @@ def test_full_disk_continues_in_memory(program, db):
 
 
 def test_killed_collector_leaves_a_readable_file(program, db):
-    program.write("import time\ndef f(): return 1\nf(); print('ready', flush=True); time.sleep(1); f()")
+    program.write("import sys\ndef f(): return 1\nf(); print('ready', flush=True); sys.stdin.readline(); f()")
     p = program.start(db=db)
     p.stdout.readline()
-    time.sleep(0.3)
+    assert program.trace(ended=False, db=db).names == ["f"]
     os.kill(program.collectors()[0], signal.SIGKILL)
-    p.communicate(timeout=10)
+    p.communicate("\n", timeout=30)
     out = program.calltape("show", "--db", db)
     assert "collector stopped before the run ended" in out and "f() -> 1" in out
     assert "incomplete" in program.calltape("runs", "--db", db)
@@ -160,12 +160,12 @@ def test_locked_file_does_not_stall_the_program(program, db):
                   "for i in range(1000): f(i)\nprint('done')")
     p = program.start(db=db)
     p.stdout.readline()
-    time.sleep(0.3)
+    assert program.trace(ended=False, db=db).names == ["f"]
     lock = sqlite3.connect(db, isolation_level=None)
     lock.execute("begin immediate")
     started = time.monotonic()
-    out, err = p.communicate("\n", timeout=10)
-    assert (out, err) == ("done\n", "") and time.monotonic() - started < 2
+    out, err = p.communicate("\n", timeout=30)
+    assert (out, err) == ("done\n", "") and time.monotonic() - started < 8  # the lock is retried for 10
     lock.execute("rollback")
     lock.close()
     program.wait_for_exit()

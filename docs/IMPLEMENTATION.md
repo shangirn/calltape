@@ -188,7 +188,7 @@ When a connection closes, calls still open are marked `interrupted`, and the pro
 
 ### When the collector falls behind
 
-When the socket is full, sending waits up to 50 ms for room. This matters on Linux, where sockets hold much less than on macOS. After a wait that did not help, sending stops waiting until there is room again, so a frozen collector costs 50 ms once. Then:
+When the socket is full, sending waits up to 250 ms for room. This matters on Linux, where sockets hold much less than on macOS. After a wait that did not help, sending stops waiting until there is room again, so a frozen collector costs 250 ms once. Then:
 
 - **New calls are dropped whole.** A call is never half recorded. Every call takes the next number whether or not it is sent, so the collector counts dropped calls from the gaps.
 - **The end of a call already started is kept** and sent first when there is room. This list stays small, because only calls in progress can be on it.

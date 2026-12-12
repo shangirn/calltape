@@ -25,7 +25,7 @@ PROTOCOL = 1
 BUFFER = 1 << 20
 READY_TIMEOUT = 5
 CLOSE_TIMEOUT = 1
-FULL_TIMEOUT = 0.05
+FULL_TIMEOUT = 0.25
 
 encode = json.JSONEncoder(separators=(",", ":"), check_circular=False).encode
 
@@ -163,22 +163,26 @@ class Transport:
     def launch(self):
         """Start the collector, unless another process of this run just did."""
         with socket.socket(socket.AF_UNIX) as listener:
-            listener.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, BUFFER)
             try:
+                listener.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, BUFFER)
                 listener.bind(self.path)
-            except OSError as e:
-                if e.errno in (errno.EADDRINUSE, errno.EEXIST) and (sock := self.join()):
-                    return sock
+                listener.listen(128)
+                # The shell exits at once, so the collector is never the program's child.
+                shell = subprocess.Popen(
+                    ["/bin/sh", "-c", '"$@" &', "sh", sys.executable, "-I", "-m", "calltape._collector",
+                     str(listener.fileno()), self.path, json.dumps(self.options)],
+                    pass_fds=[listener.fileno()], start_new_session=True, cwd="/",
+                    env={**os.environ, "CALLTAPE_MODE": "off"},
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
+            except BaseException as e:
+                if listener.getsockname() == self.path:
+                    os.unlink(self.path)  # perhaps a signal handler raised; let the next call try again
+                elif isinstance(e, OSError) and e.errno in (errno.EADDRINUSE, errno.EEXIST):
+                    if sock := self.join():
+                        return sock
                 raise
-            listener.listen(128)
-            # The shell exits at once, so the collector is never the program's child.
-            subprocess.Popen(
-                ["/bin/sh", "-c", '"$@" &', "sh", sys.executable, "-I", "-m", "calltape._collector",
-                 str(listener.fileno()), self.path, json.dumps(self.options)],
-                pass_fds=[listener.fileno()], start_new_session=True, cwd="/",
-                env={**os.environ, "CALLTAPE_MODE": "off"},
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            ).wait()
+            shell.wait()
             sock = socket.socket(socket.AF_UNIX)
             sock.connect(self.path)
             return sock

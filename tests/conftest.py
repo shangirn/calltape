@@ -111,7 +111,10 @@ class Program:
             time.sleep(0.02)
         raise AssertionError("the collector did not exit")
 
-    def trace(self, ended=True):
+    def trace(self, ended=True, db=None):
+        if db:
+            assert request(self.socket, "sync") == b"file"
+            return Trace(sqlite3.connect(db))
         for _ in range(500):
             t = Trace(request(self.socket, "snapshot"))
             if t.run.ended or not ended:

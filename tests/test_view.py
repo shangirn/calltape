@@ -89,11 +89,14 @@ def test_slowest_counts_recursion_once(program):
     program.run()
     program.trace()
     out = program.calltape("show", "--slowest", "2")
-    rows = [line.split() for line in out.split("FUNCTION\n")[1].splitlines()]
-    (main_calls, main_total, _, main_self, _, main), (calls, total, _, own, _, down) = rows
+    ms = {"µs": 0.001, "ms": 1, "s": 1000}
+    rows = [(calls, float(total) * ms[a], float(own) * ms[b], name) for calls, total, a, own, b, name in
+            (line.split() for line in out.split("FUNCTION\n")[1].splitlines())]
+    (main_calls, main_total, main_self, main), (calls, total, own, down) = rows
     assert (main, main_calls, down, calls) == ("__main__.main", "1", "__main__.down", "5")
-    assert 100 <= float(total) < 200 and abs(float(total) - float(own)) < 10
-    assert 30 <= float(main_self) < 60 and float(main_total) >= 130
+    # Adding up the nested calls would make down() look about three times slower than main().
+    assert 100 <= own <= total * 1.01
+    assert main_self >= 30 and total + 30 <= main_total * 1.01
 
 
 def test_tagged_stack_and_tasks(program):

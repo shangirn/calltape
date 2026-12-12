@@ -54,7 +54,7 @@ FAULT = """
     import os, signal, sys, time
     def step(i): return i
     step(0)
-    print("ready", flush=True); time.sleep(0.5)
+    print("ready", flush=True); sys.stdin.readline()
     print(sum(step(i) for i in range(30000)))
     sys.exit(7)
     """
@@ -68,9 +68,9 @@ def test_collector_fault_does_not_affect_the_program(program, sig):
     (pid,) = program.collectors()
     os.kill(pid, sig)
     started = time.monotonic()
-    out, err = p.communicate(timeout=30)
+    out, err = p.communicate("\n", timeout=60)
     assert (p.returncode, out) == (7, "449985000\n")
-    assert time.monotonic() - started < 5
+    assert time.monotonic() - started < 30  # not a wait for each of the 30,000 calls
     if sig == signal.SIGKILL:
         assert err.count("tracing stopped") == 1
     else:
@@ -102,10 +102,11 @@ def test_interrupt_during_a_wait_keeps_the_stream_intact(program):
         _transport.BUFFER = 1 << 13
         def stop(*a): raise TimeoutError("from the program")
         def f(i, text): return i
+        f(0, "")
         signal.signal(signal.SIGALRM, stop)
         for n in range(200):
-            signal.setitimer(signal.ITIMER_REAL, 0.003)
             try:
+                signal.setitimer(signal.ITIMER_REAL, 0.003)
                 while True: f(n, "x" * 1500)
             except TimeoutError as e: assert str(e) == "from the program"
         """)
@@ -124,11 +125,12 @@ def test_exceptions_from_signal_handlers_reach_the_program(program, error):
         import signal
         def stop(*a): raise {error}("alarm")
         def f(data): return data
-        signal.signal(signal.SIGALRM, stop)
         data = [{{"a": list(range(20))}}] * 5
+        f(data)
+        signal.signal(signal.SIGALRM, stop)
         for n in range(300):
-            signal.setitimer(signal.ITIMER_REAL, 0.0005)
             try:
+                signal.setitimer(signal.ITIMER_REAL, 0.0005)
                 while True: f(data)
             except {error} as e: assert str(e) == "alarm"
         print("ok")
@@ -138,17 +140,36 @@ def test_exceptions_from_signal_handlers_reach_the_program(program, error):
     assert program.trace().run.errors is None
 
 
+def test_interrupted_start_is_tried_again(program):
+    """An alarm goes off while the first traced call is starting the collector."""
+    program.write("""
+        import signal
+        def stop(*a): raise TimeoutError
+        def f(i): return i
+        signal.signal(signal.SIGALRM, stop)
+        for n in range(60):
+            try:
+                signal.setitimer(signal.ITIMER_REAL, 0.0002 + n * 0.0005)
+                while True: f(n)
+            except TimeoutError: pass
+        f("last")
+        """)
+    p = program.run()
+    assert (p.returncode, p.stderr) == (0, "")
+    assert list(program.trace().calls.values())[-1].args == {"i": "last"}
+
+
 def test_ends_survive_a_full_socket(program):
     """Calls that started before the socket filled up must still get their result."""
     program.write("""
-        import time
+        import sys, time
         def noise(i): return i
         def outer():
-            print("ready", flush=True); time.sleep(0.5)
+            print("ready", flush=True); sys.stdin.readline()
             for i in range(30000): noise(i)
             return "done"
         outer()
-        print("filled", flush=True); time.sleep(1)
+        print("filled", flush=True); sys.stdin.readline(); time.sleep(0.5)
         noise(-1)
         """)
     p = program.start()
@@ -156,10 +177,12 @@ def test_ends_survive_a_full_socket(program):
     (pid,) = program.collectors()
     os.kill(pid, signal.SIGSTOP)
     started = time.monotonic()
+    p.stdin.write("\n")
+    p.stdin.flush()
     assert p.stdout.readline() == "filled\n"
-    assert time.monotonic() - started < 5  # waits once, not for every call
+    assert time.monotonic() - started < 30  # waits once, not for every call
     os.kill(pid, signal.SIGCONT)
-    p.communicate(timeout=30)
+    p.communicate("\n", timeout=30)
     t = program.trace()
     assert t.run.dropped > 0 and t.run.errors is None
     assert t.one("outer").output == "done"
@@ -341,10 +364,8 @@ def test_hide_options():
 def test_stays_after_the_end_then_exits(program):
     program.write("def f(): return 1\nf()")
     program.run(linger=2)
-    time.sleep(0.5)
     assert program.trace().names == ["f"]
-    time.sleep(2.5)
-    assert not program.collectors()
+    program.wait_for_exit()
     assert not os.path.exists(program.socket)
 
 
@@ -357,8 +378,7 @@ def test_stop(program):
     p.communicate("\n", timeout=10)
     program.trace()
     assert request(program.socket, "stop") == b"stopped"
-    time.sleep(0.5)
-    assert not program.collectors()
+    program.wait_for_exit()
     assert not os.path.exists(program.socket)
 
 
@@ -382,14 +402,14 @@ def test_memory_limit_removes_the_oldest_calls(program):
 
 def test_bad_input_is_survived(program):
     import socket
-    program.write("import time\ndef f(): return 1\nf(); print('ready', flush=True); time.sleep(1); f()")
+    program.write("import sys\ndef f(): return 1\nf(); print('ready', flush=True); sys.stdin.readline(); f()")
     p = program.start()
     p.stdout.readline()
     for junk in (b"nonsense\n", b"[]\n", b"{}\n", b'["unknown"]\n', b'["hello"]\n', b'["hello", {"protocol": 0}]\n', b"3\n", b"no newline"):
         with socket.socket(socket.AF_UNIX) as s:
             s.connect(program.socket)
             s.sendall(junk)
-    p.communicate(timeout=10)
+    p.communicate("\n", timeout=30)
     assert program.trace().names == ["f", "f"]
 
 

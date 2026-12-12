@@ -119,7 +119,7 @@ Each call records:
 - **COL-2** Data the collector has received survives an unhandled exception, `os._exit`, a segmentation fault or `kill -9` of the traced program.
 - **COL-3** Each event is handed to the operating system as it happens, not queued for a background thread. A crash therefore loses no events except any already reported as dropped, and the function that crashed is recorded as `interrupted`.
 - **COL-4** Pressing Ctrl+C in the terminal does not stop the collector before it has saved or finalised the run.
-- **COL-5** If the collector fails to start, crashes or falls behind, the program continues. The program waits at most 50 ms for a collector that is behind; after that, calls are dropped instead, and the number dropped is reported.
+- **COL-5** If the collector fails to start, crashes or falls behind, the program continues. The program waits at most 250 ms for a collector that is behind; after that, calls are dropped instead, and the number dropped is reported.
 - **COL-6** Memory use is capped, at 256 MB by default **(assumed)**. When the cap is reached, the oldest finished calls are removed and the count is reported.
 - **COL-7** Without a database, the collector keeps the run in memory after the program ends so it can be viewed. It exits 30 minutes after the program ends, or earlier on `calltape stop`.
 - **COL-8** The collector does not hold the program's output streams open, so `python app.py | less` ends when the program ends.
