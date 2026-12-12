@@ -18,10 +18,8 @@ calltape is made for development and debugging, not for production.
 
 ## Install
 
-calltape is not on PyPI yet. Until then, install it from GitHub:
-
 ```bash
-pip install git+https://github.com/shangirn/calltape
+pip install calltape
 ```
 
 Install it in the virtual environment that runs your program. It has no dependencies.

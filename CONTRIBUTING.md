@@ -16,7 +16,7 @@ python3.15 -m venv .venv
 
 ## Releasing
 
-1. Set `__version__` in `src/calltape/__init__.py` and the date in `CHANGELOG.md`. For the first release, also change the install command in `README.md` to `pip install calltape`.
+1. Set `__version__` in `src/calltape/__init__.py` and the date in `CHANGELOG.md`.
 2. Push a tag such as `v0.1.0`. GitHub Actions tests it, publishes it to TestPyPI, then to PyPI.
 
 This uses [trusted publishing](https://docs.pypi.org/trusted-publishers/), so there is no token to store. It needs a one-time setup on both [PyPI](https://pypi.org/manage/account/publishing/) and [TestPyPI](https://test.pypi.org/manage/account/publishing/): project `calltape`, owner `shangirn`, repository `calltape`, workflow `release.yml`, and environment `pypi` or `testpypi`.
