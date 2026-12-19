@@ -5,6 +5,7 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import textwrap
 import time
@@ -16,7 +17,7 @@ import pytest
 from calltape._transport import request
 
 WINDOWS = sys.platform == "win32"
-CALLTAPE = Path(sys.executable).with_name("calltape.exe" if WINDOWS else "calltape")
+CALLTAPE = Path(sysconfig.get_path("scripts"), "calltape.exe" if WINDOWS else "calltape")
 posix_only = pytest.mark.skipif(WINDOWS, reason="needs a POSIX feature such as fork or signals")
 
 

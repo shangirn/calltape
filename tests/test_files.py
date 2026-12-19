@@ -7,6 +7,8 @@ import pytest
 from conftest import CALLTAPE, WINDOWS, Trace, kill, posix_only
 from test_collector import CRASH
 
+from calltape._transport import request
+
 
 @pytest.fixture
 def db(tmp_path):
@@ -120,9 +122,13 @@ def test_file_that_cannot_be_created(program):
 @posix_only  # uses ulimit
 def test_full_disk_continues_in_memory(program, db):
     program.write("""
+        import sys
         def f(i, text): return i
         def main():
-            for i in range(5000): f(i, "x" * 200)
+            f(0, "x" * 200)
+            print("ready", flush=True)
+            sys.stdin.readline()
+            for i in range(1, 5000): f(i, "x" * 200)
             return "done"
         main()
         """)
@@ -130,7 +136,9 @@ def test_full_disk_continues_in_memory(program, db):
     command = 'ulimit -f 1000; exec "$@"'
     p = program.popen(["/bin/sh", "-c", command, "sh", CALLTAPE, "run", "--root", program.project, "--db", db,
                        program.project / "app.py"], env=program.env())
-    assert p.communicate(timeout=30) == ("", "") and p.returncode == 0
+    assert p.stdout.readline() == "ready\n"
+    assert request(program.socket, "sync") == b"file"  # store a call before the file is full
+    assert p.communicate("\n", timeout=30) == ("", "") and p.returncode == 0
     t = program.trace()
     assert "writing to" in t.run.errors and t.run.dropped == 0
     assert t.one("main").output == "done"
