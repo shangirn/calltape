@@ -1,12 +1,15 @@
 import os
-import signal
 import sqlite3
 import stat
+import threading
 import time
 
 import pytest
-from conftest import CALLTAPE, Trace
+from conftest import CALLTAPE, WINDOWS, Trace, kill, posix_only
 from test_collector import CRASH
+
+from calltape import _store
+from calltape._transport import request
 
 
 @pytest.fixture
@@ -35,7 +38,8 @@ def test_file_is_private_and_collector_leaves_soon(program, db):
     program.write("def f(password): return password\nf('hunter2')")
     program.run(db=db, linger=1000)
     program.wait_for_exit()
-    assert stat.S_IMODE(db.stat().st_mode) == 0o600
+    if not WINDOWS:  # there, a file gets the permissions of its folder
+        assert stat.S_IMODE(db.stat().st_mode) == 0o600
     assert not os.path.exists(program.socket)
     assert read(db).one("f").args == {"password": "[REDACTED]"}
 
@@ -56,6 +60,22 @@ def test_file_can_be_read_during_the_run(program, db):
         assert "Run run: running" in out and "f(x=1) -> 1" in out and "main() RUNNING" in out
     p.communicate("", timeout=10)
     assert "main() -> None" in program.calltape("show", "--db", db)  # at once, without waiting
+
+
+def test_file_in_use_is_waited_for(db):
+    """SQLite does not wait by itself if another program is writing when a file changes to WAL mode."""
+    writer = sqlite3.connect(db, isolation_level=None, check_same_thread=False)
+    writer.execute("create table t (x)")
+    ours = sqlite3.connect(db, isolation_level=None, timeout=10)
+    writer.execute("begin immediate")
+    timer = threading.Timer(0.3, writer.execute, ["commit"])
+    timer.start()
+    try:
+        assert _store.use_wal(ours).fetchone() == ("wal",)
+    finally:
+        timer.join()
+        writer.close()
+        ours.close()
 
 
 def test_runs_share_a_file(program, db):
@@ -114,14 +134,19 @@ def test_foreign_files_are_refused_and_unchanged(program, db, content):
 def test_file_that_cannot_be_created(program):
     program.write("def f(): return 1\nprint(f())")
     p = program.run(db="/nowhere/x.db")
-    assert (p.returncode, p.stdout) == (2, "") and "cannot write to /nowhere/x.db" in p.stderr
+    assert (p.returncode, p.stdout) == (2, "") and f"cannot write to {os.path.abspath('/nowhere/x.db')}" in p.stderr
 
 
+@posix_only  # uses ulimit
 def test_full_disk_continues_in_memory(program, db):
     program.write("""
+        import sys
         def f(i, text): return i
         def main():
-            for i in range(5000): f(i, "x" * 200)
+            f(0, "x" * 200)
+            print("ready", flush=True)
+            sys.stdin.readline()
+            for i in range(1, 5000): f(i, "x" * 200)
             return "done"
         main()
         """)
@@ -129,7 +154,9 @@ def test_full_disk_continues_in_memory(program, db):
     command = 'ulimit -f 1000; exec "$@"'
     p = program.popen(["/bin/sh", "-c", command, "sh", CALLTAPE, "run", "--root", program.project, "--db", db,
                        program.project / "app.py"], env=program.env())
-    assert p.communicate(timeout=30) == ("", "") and p.returncode == 0
+    assert p.stdout.readline() == "ready\n"
+    assert request(program.socket, "sync") == b"file"  # store a call before the file is full
+    assert p.communicate("\n", timeout=30) == ("", "") and p.returncode == 0
     t = program.trace()
     assert "writing to" in t.run.errors and t.run.dropped == 0
     assert t.one("main").output == "done"
@@ -148,7 +175,7 @@ def test_killed_collector_leaves_a_readable_file(program, db):
     p = program.start(db=db)
     p.stdout.readline()
     assert program.trace(ended=False, db=db).names == ["f"]
-    os.kill(program.collectors()[0], signal.SIGKILL)
+    kill(program.collectors()[0])
     p.communicate("\n", timeout=30)
     out = program.calltape("show", "--db", db)
     assert "collector stopped before the run ended" in out and "f() -> 1" in out

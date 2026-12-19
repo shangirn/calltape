@@ -7,7 +7,7 @@ waiting until there is room again.
 """
 
 import errno
-import fcntl
+import hmac
 import json
 import os
 import select
@@ -19,6 +19,9 @@ import sys
 import threading
 import time
 
+if sys.platform != "win32":
+    import fcntl
+
 from calltape._errors import is_from_program
 
 PROTOCOL = 1
@@ -26,12 +29,22 @@ BUFFER = 1 << 20
 READY_TIMEOUT = 5
 CLOSE_TIMEOUT = 1
 FULL_TIMEOUT = 0.25
+WINDOWS = sys.platform == "win32"
+# Windows Python has no Unix sockets. There the collector listens on a local TCP port,
+# and the run's path is a file that holds the port and a secret every connection must send.
+DIAL_TIMEOUT = 0.25  # a closed local port takes seconds to refuse on Windows
 
 encode = json.JSONEncoder(separators=(",", ":"), check_circular=False).encode
 
 
 def folder():
-    return os.environ.get("CALLTAPE_FOLDER") or f"/tmp/calltape-{os.getuid()}"  # the variable is for tests
+    if os.environ.get("CALLTAPE_FOLDER"):  # for tests
+        return os.environ["CALLTAPE_FOLDER"]
+    if WINDOWS:
+        import tempfile
+
+        return os.path.join(tempfile.gettempdir(), "calltape")  # the temporary folder belongs to the user
+    return f"/tmp/calltape-{os.getuid()}"
 
 
 def new_run_path():
@@ -42,7 +55,10 @@ def new_run_path():
     except FileExistsError:
         pass
     info = os.lstat(path)
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+    if WINDOWS:
+        if not stat.S_ISDIR(info.st_mode):
+            raise PermissionError(f"{path} must be a directory")
+    elif not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
         raise PermissionError(f"{path} must be a directory that only you can access")
     return f"{path}/{time.strftime('%Y%m%d-%H%M%S')}-{os.urandom(3).hex()}.sock"
 
@@ -115,9 +131,12 @@ class Transport:
             if self.stalled or left <= 0:
                 self.stalled = True
                 return rest
-            poll = select.poll()
-            poll.register(self.sock, select.POLLOUT)
-            poll.poll(left * 1000)
+            if WINDOWS:
+                select.select([], [self.sock], [], left)
+            else:
+                poll = select.poll()
+                poll.register(self.sock, select.POLLOUT)
+                poll.poll(left * 1000)
 
     def lose(self, error):
         self.dead = True
@@ -136,6 +155,10 @@ class Transport:
         sock.sendall(encode(["hello", self.hello()]).encode() + b"\n")
         if sock.recv(1) != b"\n":  # wait until the collector is reading
             raise ConnectionError("the collector did not start")
+        if WINDOWS:  # sockets are not file descriptors there, so the program cannot reuse them
+            self.sock = sock
+            self.sock.setblocking(False)
+            return
         # A high number keeps clear of programs that close and reuse descriptors.
         limit = os.sysconf("SC_OPEN_MAX")
         limit = min(limit, 1024) if limit > 0 else 1024
@@ -145,23 +168,21 @@ class Transport:
 
     def join(self):
         """Connect to this run's collector, or return None if there is none yet."""
-        deadline = time.monotonic() + 1
+        deadline = time.monotonic() + (READY_TIMEOUT if WINDOWS else 1)
         while True:
-            sock = socket.socket(socket.AF_UNIX)
             try:
-                sock.connect(self.path)
-                return sock
+                return dial(self.path)
             except FileNotFoundError:
-                sock.close()
                 return None
             except ConnectionRefusedError:  # another process is about to listen, or it died
-                sock.close()
                 if time.monotonic() > deadline:
                     raise
                 time.sleep(0.01)
 
     def launch(self):
         """Start the collector, unless another process of this run just did."""
+        if WINDOWS:
+            return self.launch_on_windows()
         with socket.socket(socket.AF_UNIX) as listener:
             try:
                 listener.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, BUFFER)
@@ -183,9 +204,39 @@ class Transport:
                         return sock
                 raise
             shell.wait()
-            sock = socket.socket(socket.AF_UNIX)
-            sock.connect(self.path)
-            return sock
+            return dial(self.path)
+
+    def launch_on_windows(self):
+        # Creating the empty file decides which process starts the collector. The collector
+        # then binds a port and writes it there; until then, other processes wait in join().
+        try:
+            os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        except (FileExistsError, PermissionError):  # PermissionError: the file is being deleted
+            if sock := self.join():
+                return sock
+            raise
+        try:
+            command = [sys.executable, "-I", "-m", "calltape._collector", "-", self.path, json.dumps(self.options)]
+            # Not DETACHED_PROCESS: a virtual environment's python.exe would then open a window for the real one.
+            flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+            for extra in (subprocess.CREATE_BREAKAWAY_FROM_JOB, 0):  # outlive the terminal's job, if allowed
+                try:
+                    collector = subprocess.Popen(
+                        command, creationflags=flags | extra, cwd="/",
+                        env={**os.environ, "CALLTAPE_MODE": "off"},
+                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                    )
+                    break
+                except PermissionError:
+                    if not extra:
+                        raise
+            with collector.stdout:
+                if collector.stdout.read(1) != b"\n":
+                    raise ConnectionError("the collector did not start")
+        except BaseException:
+            os.unlink(self.path)  # let the next call try again
+            raise
+        return dial(self.path)
 
     def close(self, last_call_id):
         with self.lock:
@@ -215,13 +266,54 @@ class Transport:
 
 def request(path, command):
     """Send a command to a collector: "info", "snapshot", "sync" or "stop"."""
-    with socket.socket(socket.AF_UNIX) as sock:
+    with dial(path) as sock:
         sock.settimeout(30)
-        sock.connect(path)
         sock.sendall(encode([command]).encode() + b"\n")
         with sock.makefile("rb") as f:
             (size,) = struct.unpack("!Q", f.read(8))
             return f.read(size)
+
+
+def dial(path):
+    """Connect to a collector. FileNotFoundError: there is none; ConnectionRefusedError: not ready, or gone."""
+    if not WINDOWS:
+        sock = socket.socket(socket.AF_UNIX)
+        try:
+            sock.connect(path)
+        except BaseException:
+            sock.close()
+            raise
+        return sock
+    try:
+        with open(path, "rb") as f:
+            port, token = read_address(f.read())
+    except PermissionError:  # the file is being deleted
+        raise ConnectionRefusedError(f"{path} is being removed") from None
+    if not port:
+        raise ConnectionRefusedError("the collector is starting")
+    try:
+        sock = socket.create_connection(("127.0.0.1", port), timeout=DIAL_TIMEOUT)
+    except TimeoutError:
+        raise ConnectionRefusedError(f"no collector on port {port}") from None
+    try:
+        sock.settimeout(None)
+        sock.sendall(token + b"\n")
+    except BaseException:
+        sock.close()
+        raise
+    return sock
+
+
+def read_address(data):
+    """(port, token) from a run file on Windows, or (None, None) while it is not complete."""
+    if not data.endswith(b"\n"):
+        return None, None
+    port, token = data.split()
+    return int(port), token
+
+
+def check_token(line, token):
+    return hmac.compare_digest(line, token + b"\n")
 
 
 def warn(message):

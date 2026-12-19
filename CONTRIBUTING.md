@@ -1,6 +1,6 @@
 # Contributing
 
-You need Python 3.15 on macOS or Linux, and pip 25.1 or later.
+You need Python 3.15 on macOS, Linux or Windows, and pip 25.1 or later. On Windows, use `.venv\Scripts\` instead of `.venv/bin/`.
 
 ```bash
 python3.15 -m venv .venv

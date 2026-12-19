@@ -17,6 +17,7 @@ classifiers = [
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
     "Topic :: Software Development :: Debuggers",
@@ -32,7 +33,7 @@ Changelog = "https://github.com/shangirn/calltape/blob/main/CHANGELOG.md"
 calltape = "calltape.cli:main"
 
 [dependency-groups]
-dev = ["pytest", "hatchling", "ruff"]
+dev = ["pytest", "hatchling", "ruff", "psutil; sys_platform == 'win32'"]
 
 [tool.hatch.version]
 path = "src/calltape/__init__.py"

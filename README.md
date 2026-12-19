@@ -24,7 +24,7 @@ pip install calltape
 
 Install it in the virtual environment that runs your program. It has no dependencies.
 
-It works on macOS and Linux. It is written for Python 3.12 and later, but **tested on Python 3.15 only**.
+It works on macOS, Linux and Windows. It is written for Python 3.12 and later, but **tested on Python 3.15 only**.
 
 ## Record
 
@@ -91,6 +91,7 @@ Recordings contain your program's data. Treat them like logs that may hold secre
 - Values whose argument, key or attribute name contains `password`, `passwd`, `secret`, `token`, `api_key`, `apikey` or `authorization` are replaced with `[REDACTED]` before they leave your program.
 - **This does not catch every secret.** A secret inside an ordinary string is recorded, and so is the value returned by a function like `get_token()`.
 - Files and memory are readable only by your user. Nothing is sent over the network.
+- On Windows, a `--db` file gets the permissions of its folder, so keep it in a folder that only you can read.
 
 ## What gets installed
 
@@ -106,6 +107,7 @@ Measured on an Apple M1 Pro: about 7 µs per traced call with small arguments, m
 - While tracing is on, a project file named like one of the standard modules that calltape loads first, such as `signal.py` or `types.py`, is ignored in favour of Python's own.
 - NumPy arrays and pandas objects show little more than their type.
 - If the program is killed while the recording is behind, the last dropped calls cannot be counted. The views warn that the latest calls may be missing.
+- On Windows, `calltape run` starts the program as a child process instead of becoming it, so stopping `calltape` itself, for example with Task Manager, does not stop the program.
 
 ## More
 

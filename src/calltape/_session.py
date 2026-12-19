@@ -40,8 +40,9 @@ def start(mode, root, db, include, exclude, redact, max_value, max_memory, linge
         transport.close(tracer.last_call_id())
 
     tracer.start()
-    os.register_at_fork(before=transport.before_fork, after_in_parent=transport.after_fork_in_parent,
-                        after_in_child=after_fork_in_child)
+    if hasattr(os, "register_at_fork"):  # not on Windows, which has no fork
+        os.register_at_fork(before=transport.before_fork, after_in_parent=transport.after_fork_in_parent,
+                            after_in_child=after_fork_in_child)
     atexit.register(finish)
 
 

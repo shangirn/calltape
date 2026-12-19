@@ -28,7 +28,7 @@ The main use is **development and debugging**. Detail matters more than speed, b
 | In-memory data | Kept for 30 minutes after the program ends |
 | Viewing | Terminal commands and JSON export |
 | Python | Written for 3.12 and later; tested on 3.15 only |
-| Platforms | macOS and Linux |
+| Platforms | macOS, Linux and Windows |
 | Licence and repository | MIT, public at github.com/shangirn/calltape |
 
 Items marked **(assumed)** below are defaults I chose that have not been confirmed.
@@ -155,19 +155,19 @@ All commands read from running collectors, or from a file given with `--db`. The
 - **NFR-2 Overhead:** the initial target is at most 20 µs per traced call with small arguments, and no measurable per-call cost for tagged functions when tracing is off. The prototype met both (section 12). Large arguments cost more, roughly in proportion to the number of values captured.
 - **NFR-3 Dependencies:** no runtime dependencies outside the standard library.
 - **NFR-4 Privacy:** calltape makes no network connections beyond the local machine and has no telemetry.
-- **NFR-5 Compatibility:** Python 3.12 and later on macOS and Linux. Tests run on 3.15 only, and the README says so. 3.12 introduced `sys.monitoring`, which has lower overhead than older tracing interfaces and clearly distinguishes returns, yields and exceptions.
+- **NFR-5 Compatibility:** Python 3.12 and later on macOS, Linux and Windows. Tests run on 3.15 only, and the README says so. 3.12 introduced `sys.monitoring`, which has lower overhead than older tracing interfaces and clearly distinguishes returns, yields and exceptions.
 
 ## 6. Packaging and release
 
 - **PKG-1** Uses `pyproject.toml` and a `src/` layout, and publishes a pure-Python wheel and a source distribution.
 - **PKG-2** The GitHub repository is public and contains a README, MIT licence, changelog and contribution guide.
-- **PKG-3** GitHub Actions runs linting and tests on Python 3.15, on Ubuntu and macOS, for each pull request.
+- **PKG-3** GitHub Actions runs linting and tests on Python 3.15, on Ubuntu, macOS and Windows, for each pull request.
 - **PKG-4** Version tags publish to PyPI through Trusted Publishing, so no API token is stored. Releases are tried on TestPyPI first.
 - **PKG-5** Versions follow semantic versioning, starting at `0.1.0`.
 
 ## 7. Out of scope for the first version
 
-- Windows support, and Python 3.11 or earlier
+- Python 3.11 or earlier
 - Databases other than SQLite, and OpenTelemetry export
 - A web viewer and a public Python query API
 - Starting or stopping tracing from code while the program runs

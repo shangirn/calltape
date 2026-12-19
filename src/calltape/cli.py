@@ -1,6 +1,7 @@
 """The `calltape` command."""
 
 import argparse
+import errno
 import os
 import sys
 
@@ -75,9 +76,14 @@ def view(options):
                 lines = _view.slowest(run, options.slowest)
             else:
                 lines = (_view.errors if options.errors else _view.tree)(run, options.limit)
-        for line in lines:
-            print(line)
-        sys.stdout.flush()
+        try:
+            for line in lines:
+                print(line)
+            sys.stdout.flush()
+        except OSError as e:
+            if sys.platform == "win32" and e.errno == errno.EINVAL:
+                raise BrokenPipeError from e  # how Windows says that the reader has gone
+            raise
     except BrokenPipeError:  # for example `calltape show | head`
         os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
     except (_view.NotFound, ValueError, OSError, sqlite3.Error) as e:
@@ -117,5 +123,12 @@ def start(parser, options, program):
         parser.error(
             "the startup hook is not active, so nothing would be recorded. Install calltape with pip in the "
             "environment that runs your program, and do not disable Python's site module.")
+    if sys.platform == "win32":
+        # Windows cannot replace a process, so run the program and pass on its exit code.
+        import signal
+        import subprocess
+
+        signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl+C reaches the program, which decides
+        sys.exit(subprocess.run([sys.executable, *program], env=env).returncode)
     # Become the program, so that its arguments, signals, output and exit code are its own.
     os.execve(sys.executable, [sys.executable, *program], env)
