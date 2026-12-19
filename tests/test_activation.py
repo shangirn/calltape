@@ -7,6 +7,7 @@ import venv
 from pathlib import Path
 
 import pytest
+from conftest import CALLTAPE, WINDOWS, posix_only
 
 from calltape import _config
 
@@ -22,8 +23,9 @@ def clean(tmp_path_factory):
     subprocess.run([*pip, "wheel", REPO, "--no-deps", "--no-build-isolation", "-w", folder], check=True)
     venv.create(folder / "env", with_pip=False)
     (wheel,) = folder.glob("*.whl")
-    subprocess.run([*pip, "--python", folder / "env/bin/python", "install", "--no-index", wheel], check=True)
-    return folder / "env/bin"
+    bin = folder / "env" / ("Scripts" if WINDOWS else "bin")
+    subprocess.run([*pip, "--python", bin / ("python.exe" if WINDOWS else "python"), "install", "--no-index", wheel], check=True)
+    return bin
 
 
 def finish(p):
@@ -79,12 +81,13 @@ def test_program_sees_the_same_world(program, target):
         return p.returncode, json.loads(out), err
 
     plain = result([sys.executable])
-    traced = result([Path(sys.executable).with_name("calltape"), "run"])
+    traced = result([CALLTAPE, "run"])
     assert plain == traced
     assert plain[0] == 3
     assert program.trace().names == ["f"]
 
 
+@posix_only
 def test_signal_ends_the_program_directly(program):
     program.write("import time\nprint('ready', flush=True)\ntime.sleep(60)")
     p = program.start()
@@ -95,7 +98,7 @@ def test_signal_ends_the_program_directly(program):
 
 def test_options_override_the_environment(program):
     program.write("import calltape\n@calltape.tag\ndef a(): pass\ndef b(): pass\na(); b()")
-    run = [Path(sys.executable).with_name("calltape"), "run"]
+    run = [CALLTAPE, "run"]
     app = program.project / "app.py"
     env = program.env(CALLTAPE_MODE="tagged", CALLTAPE_ROOT="/nowhere")
     assert finish(program.popen([*run, f"--root={program.project}", "--mode", "all", app], env=env)) == (0, "", "")
@@ -115,7 +118,7 @@ def test_invalid_settings(program, variable, value):
     code, out, err = finish(program.popen([sys.executable, app], env=env))
     assert (code, out) == (0, "[]\n")
     assert err.startswith("calltape: running without tracing: ") and err.count("\n") == 1
-    code, out, err = finish(program.popen([Path(sys.executable).with_name("calltape"), "run", app], env=env))
+    code, out, err = finish(program.popen([CALLTAPE, "run", app], env=env))
     assert (code, out) == (2, "")
     assert f"CALLTAPE_{variable}" in err
 
@@ -128,7 +131,7 @@ def test_sizes():
 
 @pytest.mark.parametrize("args", [["run"], ["run", "-m"], ["run", "--mode"], ["run", "--mode", "all"], [], ["nope"]])
 def test_usage_errors(args):
-    p = subprocess.run([Path(sys.executable).with_name("calltape"), *args], capture_output=True, text=True)
+    p = subprocess.run([CALLTAPE, *args], capture_output=True, text=True)
     assert p.returncode == 2
     assert "usage: calltape" in p.stderr and "Traceback" not in p.stderr
 
@@ -144,7 +147,7 @@ def test_inactive_hook_is_explained(program):
 
 
 def test_the_command_itself_is_not_traced(program):
-    p = program.popen([Path(sys.executable).with_name("calltape"), "--version"],
+    p = program.popen([CALLTAPE, "--version"],
                       env=program.env(CALLTAPE_MODE="nonsense"))
     code, out, err = finish(p)
     assert (code, err) == (0, "") and out.startswith("calltape ")

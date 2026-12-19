@@ -1,11 +1,10 @@
 import os
-import signal
 import sqlite3
 import stat
 import time
 
 import pytest
-from conftest import CALLTAPE, Trace
+from conftest import CALLTAPE, WINDOWS, Trace, kill, posix_only
 from test_collector import CRASH
 
 
@@ -35,7 +34,8 @@ def test_file_is_private_and_collector_leaves_soon(program, db):
     program.write("def f(password): return password\nf('hunter2')")
     program.run(db=db, linger=1000)
     program.wait_for_exit()
-    assert stat.S_IMODE(db.stat().st_mode) == 0o600
+    if not WINDOWS:  # there, a file gets the permissions of its folder
+        assert stat.S_IMODE(db.stat().st_mode) == 0o600
     assert not os.path.exists(program.socket)
     assert read(db).one("f").args == {"password": "[REDACTED]"}
 
@@ -114,9 +114,10 @@ def test_foreign_files_are_refused_and_unchanged(program, db, content):
 def test_file_that_cannot_be_created(program):
     program.write("def f(): return 1\nprint(f())")
     p = program.run(db="/nowhere/x.db")
-    assert (p.returncode, p.stdout) == (2, "") and "cannot write to /nowhere/x.db" in p.stderr
+    assert (p.returncode, p.stdout) == (2, "") and f"cannot write to {os.path.abspath('/nowhere/x.db')}" in p.stderr
 
 
+@posix_only  # uses ulimit
 def test_full_disk_continues_in_memory(program, db):
     program.write("""
         def f(i, text): return i
@@ -148,7 +149,7 @@ def test_killed_collector_leaves_a_readable_file(program, db):
     p = program.start(db=db)
     p.stdout.readline()
     assert program.trace(ended=False, db=db).names == ["f"]
-    os.kill(program.collectors()[0], signal.SIGKILL)
+    kill(program.collectors()[0])
     p.communicate("\n", timeout=30)
     out = program.calltape("show", "--db", db)
     assert "collector stopped before the run ended" in out and "f() -> 1" in out

@@ -168,7 +168,7 @@ If capture fails, for example because another thread changed a dictionary, the v
 
 ### Format
 
-Events are JSON, one per line, over a Unix socket. The first line identifies the process.
+Events are JSON, one per line, over a Unix socket (on Windows, a local TCP connection; see section 7). The first line identifies the process.
 
 | Event | Contents |
 |---|---|
@@ -219,6 +219,18 @@ If the collector is gone, the tracer turns monitoring off and prints one warning
 4. With a database, the collector finishes writing and exits about a second later. Without one, it stays for **30 minutes**, then exits. `calltape stop` ends it sooner.
 
 Sockets are in `/tmp/calltape-<user id>/`, named by run ID. Only the user can access the directory (mode 0700). calltape refuses to use it if it has another owner or looser permissions. If a collector fails, it leaves the reason in a `.log` file next to its socket. This folder is how the CLI finds collectors and how other users are kept out (COL-9).
+
+### Windows
+
+Python on Windows has no Unix sockets, cannot hand a socket to a new process with `pass_fds`, and has no `fork`. So on Windows:
+
+- The folder is `calltape` in the user's temporary folder, which only the user can access. The `.sock` path is an ordinary file.
+- The first process to create that file, empty and exclusively, starts the collector. The collector listens on a random port on `127.0.0.1` and writes the port and a random token into the file. The other processes wait while the file is empty.
+- Every connection sends the token first, and the collector closes connections that do not. Any local user can reach a local port, so the token, readable only by the user, is what keeps them out (COL-9).
+- The collector is started with its own hidden console, in its own process group, and outside the terminal's job when Windows allows it.
+- `calltape run` cannot replace itself with the program, so it runs the program as a child, ignores Ctrl+C itself, and exits with the program's code.
+- A `--db` file gets the permissions of its folder; Windows ignores the Unix file mode.
+- The protections against `fork`, signal handlers that raise, and programs that close all descriptors are not needed there: Windows has no `fork` or timer signals, and sockets are not file descriptors.
 
 ### Reading and writing
 
@@ -278,7 +290,7 @@ Most tests run a small sample program in a subprocess and check the stored resul
 
 Extra tests cover each hazard in section 6, a full disk, hostile objects whose methods raise, and running alongside `coverage` and `cProfile`. Overhead is measured by a script and reported, but does not fail CI, because shared CI machines are too variable.
 
-CI runs on Python 3.15, on Ubuntu and macOS.
+CI runs on Python 3.15, on Ubuntu, macOS and Windows. Tests of POSIX-only features, such as `fork` and timer signals, are skipped on Windows.
 
 ## 11. Build plan
 

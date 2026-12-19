@@ -1,4 +1,5 @@
 import pytest
+from conftest import posix_only
 
 
 def test_all_mode_records_project_functions_only(trace):
@@ -17,7 +18,7 @@ def test_all_mode_records_project_functions_only(trace):
         list(i for i in range(3))
         x()
         """, files={"helper.py": "def double(n): return n * 2",
-                    "site_like.py": "import sys; sys.path.append('/'.join(__file__.split('/')[:-1]) + '/env/site-packages')\n"
+                    "site_like.py": "import os, sys; sys.path.append(os.path.join(os.path.dirname(__file__), 'env', 'site-packages'))\n"
                                     "from installed import x",
                     "env/site-packages/installed.py": "def x(): pass"})
     assert t.tree() == [("A.method", [("double", [])]), ("A.static", [("A.static.<locals>.<lambda>", [])])]
@@ -183,6 +184,7 @@ def test_deep_recursion_still_ends_the_same_way(trace):
     assert len(t.all("g")) == 501
 
 
+@posix_only
 def test_signal_handlers_and_finalisers(trace):
     t = trace("""
         import os, signal

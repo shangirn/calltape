@@ -5,18 +5,20 @@ import time
 from pathlib import Path
 
 import pytest
+from conftest import WINDOWS, freeze, kill, posix_only, thaw
 
 from calltape import _session, _transport
 from calltape._transport import request
 
 CRASH = """
-    import ctypes, os, signal, sys
+    import ctypes, faulthandler, os, signal, sys
     def step(i): return i
     def crash(reason):
-        if sys.argv[1] == "segv": ctypes.string_at(0)
+        if sys.argv[1] == "segv":  # on Windows, ctypes turns the fault into an exception
+            faulthandler._sigsegv() if os.name == "nt" else ctypes.string_at(0)
         if sys.argv[1] == "exit": os._exit(5)
         if sys.argv[1] == "raise": raise SystemExit(6)
-        os.kill(os.getpid(), signal.SIGKILL)
+        os.kill(os.getpid(), getattr(signal, "SIGKILL", 9))  # Windows: TerminateProcess
     def main():
         for i in range(int(sys.argv[2])): step(i)
         crash("test")
@@ -25,7 +27,8 @@ CRASH = """
 
 
 @pytest.mark.parametrize("count", [0, 1, 20_000])
-@pytest.mark.parametrize("how, code", [("kill", -9), ("segv", -signal.SIGSEGV), ("exit", 5)])
+@pytest.mark.parametrize("how, code", [("kill", 9 if WINDOWS else -9),
+                                       ("segv", 3 if WINDOWS else -signal.SIGSEGV), ("exit", 5)])
 def test_nothing_is_lost_in_a_crash(program, how, code, count):
     program.write(CRASH)
     assert program.run(how, str(count)).returncode == code
@@ -60,21 +63,21 @@ FAULT = """
     """
 
 
-@pytest.mark.parametrize("sig", [signal.SIGSTOP, signal.SIGKILL])
-def test_collector_fault_does_not_affect_the_program(program, sig):
+@pytest.mark.parametrize("fault", ["freeze", "kill"])
+def test_collector_fault_does_not_affect_the_program(program, fault):
     program.write(FAULT)
     p = program.start()
     assert p.stdout.readline() == "ready\n"
     (pid,) = program.collectors()
-    os.kill(pid, sig)
+    (kill if fault == "kill" else freeze)(pid)
     started = time.monotonic()
     out, err = p.communicate("\n", timeout=60)
     assert (p.returncode, out) == (7, "449985000\n")
     assert time.monotonic() - started < 30  # not a wait for each of the 30,000 calls
-    if sig == signal.SIGKILL:
+    if fault == "kill":
         assert err.count("tracing stopped") == 1
     else:
-        os.kill(pid, signal.SIGCONT)
+        thaw(pid)
         t = program.trace()
         # The program could not say how much it dropped, so it must have warned instead.
         assert "may not be recorded" in err
@@ -95,6 +98,7 @@ def test_small_socket_buffers_lose_nothing(program):
     assert t.run.dropped == 0 and len(t.calls) == 100_000
 
 
+@posix_only
 def test_interrupt_during_a_wait_keeps_the_stream_intact(program):
     program.write("""
         import signal, time
@@ -119,6 +123,7 @@ def test_interrupt_during_a_wait_keeps_the_stream_intact(program):
     assert statuses.count("interrupted") <= 2  # an alarm at the very end of a callback
 
 
+@posix_only
 @pytest.mark.parametrize("error", ["ValueError", "TimeoutError", "KeyboardInterrupt", "RuntimeError"])
 def test_exceptions_from_signal_handlers_reach_the_program(program, error):
     program.write(f"""
@@ -140,6 +145,7 @@ def test_exceptions_from_signal_handlers_reach_the_program(program, error):
     assert program.trace().run.errors is None
 
 
+@posix_only
 def test_interrupted_start_is_tried_again(program):
     """An alarm goes off while the first traced call is starting the collector."""
     program.write("""
@@ -175,13 +181,13 @@ def test_ends_survive_a_full_socket(program):
     p = program.start()
     p.stdout.readline()
     (pid,) = program.collectors()
-    os.kill(pid, signal.SIGSTOP)
+    freeze(pid)
     started = time.monotonic()
     p.stdin.write("\n")
     p.stdin.flush()
     assert p.stdout.readline() == "filled\n"
     assert time.monotonic() - started < 30  # waits once, not for every call
-    os.kill(pid, signal.SIGCONT)
+    thaw(pid)
     p.communicate("\n", timeout=30)
     t = program.trace()
     assert t.run.dropped > 0 and t.run.errors is None
@@ -205,6 +211,7 @@ def test_no_traced_call_starts_no_collector(program):
     assert not os.path.exists(program.socket)
 
 
+@posix_only
 def test_fork(program):
     program.write("""
         import os
@@ -231,6 +238,7 @@ def test_fork(program):
     assert t.run.dropped == 0
 
 
+@posix_only
 def test_processes_forked_before_the_first_call_share_one_run(program):
     program.write("""
         import multiprocessing as mp
@@ -247,6 +255,7 @@ def test_processes_forked_before_the_first_call_share_one_run(program):
     assert sorted(c.args["n"] for c in t.all("square")) == list(range(-1, 100))
 
 
+@posix_only
 def test_fork_while_threads_are_traced(program):
     program.write("""
         import os, threading
@@ -298,7 +307,7 @@ def test_program_is_left_alone(program):
         f()
         assert os.dup(0) == before + 1
         try: os.wait(); print("child")
-        except ChildProcessError: print("no child")
+        except (ChildProcessError, AttributeError): print("no child")  # Windows has no os.wait
         """)
     p = program.run()  # would time out if the collector kept the pipe open
     assert (p.stdout, p.stderr) == ("no child\n", "")
@@ -321,6 +330,7 @@ def test_program_that_closes_all_descriptors(program):
     assert (p.returncode, p.stdout) == (0, "ok\n")
 
 
+@posix_only
 def test_ctrl_c_stops_the_program_but_not_the_collector(program):
     program.write("""
         import time
@@ -401,18 +411,58 @@ def test_memory_limit_removes_the_oldest_calls(program):
 
 
 def test_bad_input_is_survived(program):
-    import socket
     program.write("import sys\ndef f(): return 1\nf(); print('ready', flush=True); sys.stdin.readline(); f()")
     p = program.start()
     p.stdout.readline()
     for junk in (b"nonsense\n", b"[]\n", b"{}\n", b'["unknown"]\n', b'["hello"]\n', b'["hello", {"protocol": 0}]\n', b"3\n", b"no newline"):
-        with socket.socket(socket.AF_UNIX) as s:
-            s.connect(program.socket)
+        with _transport.dial(program.socket) as s:
             s.sendall(junk)
     p.communicate("\n", timeout=30)
     assert program.trace().names == ["f", "f"]
 
 
+def test_program_that_ends_during_a_request():
+    """One select() reports both. The request reads the program's socket to its end and closes it."""
+    import queue
+    import socket
+
+    from calltape._collector import Reader
+    reader = Reader(socket.create_server(("127.0.0.1", 0)), 1 << 20)
+    (program, program_end), (viewer, viewer_end) = socket.socketpair(), socket.socketpair()
+    for conn, greeted in ((program, True), (viewer, False)):
+        conn.setblocking(False)
+        reader.selector.register(conn, 1, data=greeted)
+    program_end.close()
+    viewer_end.sendall(b'["info"]\n')
+    select = reader.selector.select
+    while len(select()) < 2:
+        time.sleep(0.01)
+    reader.selector.select = lambda: sorted(select(), key=lambda item: item[0].data)  # the request first
+    reader.start()
+    assert [reader.queue.get(timeout=5)[1] for _ in range(2)] == ["close", "info"]
+    with pytest.raises(queue.Empty):
+        reader.queue.get(timeout=0.5)
+
+
+@pytest.mark.skipif(not WINDOWS, reason="only Windows uses a token")
+def test_connections_need_the_token(program):
+    import socket
+    program.write("import sys\ndef f(): return 1\nf(); print('ready', flush=True); sys.stdin.readline(); f()")
+    p = program.start()
+    p.stdout.readline()
+    port, token = _transport.read_address(Path(program.socket).read_bytes())
+    for first in (b"", b"wrong\n", token[:-1] + b"\n"):
+        with socket.create_connection(("127.0.0.1", port)) as s:
+            s.sendall(first + b'["stop"]\n')
+            try:
+                assert s.recv(100) == b""  # closed without an answer
+            except ConnectionResetError:  # the same, with data left unread
+                pass
+    p.communicate("\n", timeout=30)
+    assert program.trace().names == ["f", "f"]
+
+
+@posix_only
 def test_run_folder_must_be_private(monkeypatch, tmp_path):
     monkeypatch.setattr(_transport.os, "getuid", lambda: f"test-{os.getpid()}")
     folder = Path(f"/tmp/calltape-test-{os.getpid()}")

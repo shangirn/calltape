@@ -1,6 +1,7 @@
 """The collector process: receives events and keeps them after the program is gone.
 
 Run as: python -m calltape._collector LISTENER_FD SOCKET_PATH OPTIONS_JSON
+On Windows, LISTENER_FD is "-": the collector listens itself and writes its address to SOCKET_PATH.
 """
 
 import json
@@ -17,7 +18,7 @@ import traceback
 
 from calltape import _view
 from calltape._store import Store
-from calltape._transport import BUFFER, PROTOCOL
+from calltape._transport import BUFFER, PROTOCOL, check_token
 
 READ = 1 << 20
 FIRST_CONNECTION_TIMEOUT = 60
@@ -32,9 +33,10 @@ class Reader(threading.Thread):
     a traced program, or the command for a `request()`.
     """
 
-    def __init__(self, listener, max_backlog):
+    def __init__(self, listener, max_backlog, token=None):
         super().__init__(daemon=True)
         self.listener = listener
+        self.token = token  # each connection must send it first, if set
         self.max_backlog = max_backlog
         self.queue = queue.SimpleQueue()
         self.added = self.taken = 0  # bytes; each is changed by one thread only
@@ -55,10 +57,12 @@ class Reader(threading.Thread):
             for key, _ in self.selector.select():
                 if key.fileobj is self.listener:
                     self.accept()
-                elif key.data:
+                elif key.fileobj.fileno() < 0:
+                    pass  # closed by a request earlier in this loop, see greet()
+                elif key.data is True:
                     self.read(key.fileobj)
                 else:
-                    self.greet(key.fileobj)
+                    self.greet(key.fileobj, key.data)
 
     def accept(self):
         try:
@@ -70,16 +74,22 @@ class Reader(threading.Thread):
             conn.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, BUFFER)
         except OSError:
             pass  # macOS refuses this if the other side has already left
-        self.selector.register(conn, selectors.EVENT_READ, data=False)
+        self.selector.register(conn, selectors.EVENT_READ, data="token" if self.token else False)
 
-    def greet(self, conn):
-        """Read the first line, which says who is connecting."""
+    def greet(self, conn, state):
+        """Read the first line, which says who is connecting. Before it, the token if needed."""
         try:
             first = conn.recv(READ, socket.MSG_PEEK)
             end = first.find(b"\n") + 1
             if first and not end:
                 return
-            command, *info = json.loads(conn.recv(end))
+            line = conn.recv(end)
+            if state == "token":
+                if not check_token(line, self.token):
+                    raise ValueError("wrong token")
+                self.selector.modify(conn, selectors.EVENT_READ, data=False)
+                return
+            command, *info = json.loads(line)
             if command == "hello" and info[0]["protocol"] != PROTOCOL:
                 raise ValueError("another version of calltape")
         except BlockingIOError:
@@ -99,7 +109,7 @@ class Reader(threading.Thread):
             self.selector.unregister(conn)
             # Include everything that programs have sent up to now.
             for key in list(self.selector.get_map().values()):
-                if key.data:
+                if key.data is True:
                     for _ in range(64):
                         if not self.read(key.fileobj):
                             break
@@ -123,13 +133,13 @@ class Reader(threading.Thread):
 
 
 class Collector:
-    def __init__(self, listener, path, options):
+    def __init__(self, listener, path, options, token=None):
         self.path = path
         self.linger = options["linger"]
         # A quarter for events waiting to be stored, the rest for a database in memory.
         self.max_memory = options["max_memory"]
         self.store = Store(os.path.basename(path).removesuffix(".sock"), self.max_memory * 3 // 4, options["db"])
-        self.reader = Reader(listener, self.max_memory // 4)
+        self.reader = Reader(listener, self.max_memory // 4, token)
         self.flushed = self.buffered = 0
         self.programs = {}  # connection -> [Process, incomplete line, said goodbye?]
         self.deadline = time.monotonic() + FIRST_CONNECTION_TIMEOUT
@@ -217,24 +227,49 @@ class Collector:
         conn.close()
 
     def unlink(self):
-        try:
-            os.unlink(self.path)
-        except FileNotFoundError:
-            pass
+        for _ in range(100):
+            try:
+                os.unlink(self.path)
+            except FileNotFoundError:
+                pass
+            except PermissionError:  # Windows: a process is reading the file
+                time.sleep(0.01)
+                continue
+            return
 
 
 def main():
     sys.setswitchinterval(0.0005)  # let the reader in quickly while the other thread is storing
-    fd, path, options = int(sys.argv[1]), sys.argv[2], json.loads(sys.argv[3])
-    for sig in (signal.SIGINT, signal.SIGHUP):
-        signal.signal(sig, signal.SIG_IGN)
+    fd, path, options = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
+    for name in ("SIGINT", "SIGHUP", "SIGBREAK"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), signal.SIG_IGN)
     try:
-        Collector(socket.socket(fileno=fd), path, options).run()
+        if fd == "-":
+            listener, token = listen(path)
+        else:
+            listener, token = socket.socket(fileno=int(fd)), None
+        Collector(listener, path, options, token).run()
     except Exception:
         # There is no terminal to print to, so leave the reason next to the socket.
         with open(path.removesuffix(".sock") + ".log", "w") as f:
             traceback.print_exc(file=f)
         raise
+
+
+def listen(path):
+    """Listen on a local port, and tell the program where: in the file, then on standard output."""
+    listener = socket.socket()
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, BUFFER)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(128)
+    token = os.urandom(16).hex().encode()
+    with open(path, "wb") as f:  # created empty by the program, readable only by the user
+        f.write(b"%d %s\n" % (listener.getsockname()[1], token))
+    sys.stdout.buffer.write(b"\n")
+    sys.stdout.close()
+    return listener, token
 
 
 if __name__ == "__main__":

@@ -15,7 +15,35 @@ import pytest
 
 from calltape._transport import request
 
-CALLTAPE = Path(sys.executable).with_name("calltape")
+WINDOWS = sys.platform == "win32"
+CALLTAPE = Path(sys.executable).with_name("calltape.exe" if WINDOWS else "calltape")
+posix_only = pytest.mark.skipif(WINDOWS, reason="needs a POSIX feature such as fork or signals")
+
+
+def kill(pid):
+    """Kill a process at once, like kill -9."""
+    if WINDOWS:
+        os.kill(pid, signal.SIGTERM)  # TerminateProcess
+    else:
+        os.kill(pid, signal.SIGKILL)
+
+
+def freeze(pid):
+    if WINDOWS:
+        import psutil
+
+        psutil.Process(pid).suspend()
+    else:
+        os.kill(pid, signal.SIGSTOP)
+
+
+def thaw(pid):
+    if WINDOWS:
+        import psutil
+
+        psutil.Process(pid).resume()
+    else:
+        os.kill(pid, signal.SIGCONT)
 
 
 class Trace:
@@ -95,6 +123,20 @@ class Program:
         return SimpleNamespace(stdout=out, stderr=err, returncode=p.returncode)
 
     def collectors(self):
+        if WINDOWS:
+            import psutil
+
+            found = []
+            for p in psutil.process_iter(["cmdline"]):
+                command = p.info["cmdline"] or []
+                # A virtual environment's python.exe starts the real one, which runs the collector.
+                try:
+                    if "calltape._collector" in command and self.socket in command:
+                        if all(child.name() == "conhost.exe" for child in p.children()):
+                            found.append(p.pid)
+                except psutil.NoSuchProcess:
+                    pass
+            return found
         out = subprocess.run(["pgrep", "-f", f"calltape._collector .*{self.socket}"], capture_output=True, text=True)
         return [int(pid) for pid in out.stdout.split()]
 
@@ -125,14 +167,14 @@ class Program:
 
 @pytest.fixture
 def program(tmp_path):
-    folder = tempfile.mkdtemp(prefix="ct", dir="/tmp")  # socket paths must be short
+    folder = tempfile.mkdtemp(prefix="ct", dir=None if WINDOWS else "/tmp")  # socket paths must be short
     p = Program(folder, tmp_path / "project")
     yield p
     for started in p.started:
         started.kill()
         started.communicate()
     for pid in p.collectors():
-        os.kill(pid, signal.SIGKILL)
+        kill(pid)
     log = Path(folder, "run.log")
     text = log.read_text() if log.exists() else ""
     shutil.rmtree(folder)
@@ -145,7 +187,7 @@ def trace(program):
     def run(source, mode="all", files=None, **options):
         program.write(source, files)
         for pid in program.collectors():
-            os.kill(pid, signal.SIGKILL)
+            kill(pid)
         Path(program.socket).unlink(missing_ok=True)
         p = program.run(mode=mode, **options)
         assert (p.returncode, p.stderr) == (0, "")

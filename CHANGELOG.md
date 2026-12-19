@@ -2,6 +2,12 @@
 
 Versions follow [semantic versioning](https://semver.org).
 
+## Unreleased
+
+- Windows support
+- Fix: tracing started twice when Python read `calltape.pth` twice, as in some virtual environments on Windows
+- Fix: the collector could crash, losing a recording in memory, if a program ended while a command was reading it
+
 ## 0.1.0 (2026-12-12)
 
 First version.

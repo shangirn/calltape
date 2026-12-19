@@ -3,7 +3,7 @@ import re
 import subprocess
 
 import pytest
-from conftest import CALLTAPE
+from conftest import CALLTAPE, WINDOWS, posix_only
 
 from calltape import _view
 from calltape._capture import Capture
@@ -38,7 +38,7 @@ def test_show(shop):
     out = shop.calltape("show")
     lines = out.splitlines()
     assert re.match(r"Run run: finished, 8 calls, 1 process, \d", lines[0])
-    assert re.fullmatch(r"Command: python /.*/app.py", lines[1])
+    assert re.fullmatch(r"Command: python .*[/\\]app.py", lines[1])
     body = [re.sub(r"  [\d.]+ (ns|µs|ms|s)$", "  TIME", x) for x in lines[3:]]
     assert body == [
         "__main__.main() -> None  TIME",
@@ -118,6 +118,7 @@ def test_tagged_stack_and_tasks(program):
                      program.calltape("show", "--errors"))
 
 
+@posix_only
 def test_several_processes(program):
     program.write("import os\ndef f(x): return x\nf(1)\npid = os.fork()\nf(2)\nif pid: os.wait()\nelse: os._exit(0)")
     program.run()
@@ -140,7 +141,8 @@ def test_export(shop, tmp_path):
     assert price["args"]["order"] == {"$type": "__main__.Order", "$attrs": {"id": 7, "token": "[REDACTED]"}}
     assert price["output"] == {"$type": "tuple", "$value": [1.5, None]}
     assert "hunter2" not in out.read_text()
-    assert out.stat().st_mode & 0o077 == 0
+    if not WINDOWS:  # there, a file gets the permissions of its folder
+        assert out.stat().st_mode & 0o077 == 0
     assert json.loads(shop.calltape("export", "--output", "-")) == data
 
 
@@ -174,9 +176,12 @@ def test_output_can_be_cut_short(program):
     program.write("def f(x): pass\nfor i in range(20000): f(i)")
     program.run()
     program.trace()
-    p = subprocess.run(f"'{CALLTAPE}' show --limit 20000 | head -1", shell=True, env=program.env(),
-                       capture_output=True, text=True)
-    assert p.stdout.startswith("Run run") and p.stderr == ""
+    p = subprocess.Popen([CALLTAPE, "show", "--limit", "20000"], env=program.env(),
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    first = p.stdout.readline()
+    p.stdout.close()  # like `| head -1`
+    assert first.startswith("Run run") and p.stderr.read() == ""
+    p.wait(timeout=30)
 
 
 def test_plain_terminal(shop):
