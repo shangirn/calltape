@@ -1,12 +1,14 @@
 import os
 import sqlite3
 import stat
+import threading
 import time
 
 import pytest
 from conftest import CALLTAPE, WINDOWS, Trace, kill, posix_only
 from test_collector import CRASH
 
+from calltape import _store
 from calltape._transport import request
 
 
@@ -58,6 +60,22 @@ def test_file_can_be_read_during_the_run(program, db):
         assert "Run run: running" in out and "f(x=1) -> 1" in out and "main() RUNNING" in out
     p.communicate("", timeout=10)
     assert "main() -> None" in program.calltape("show", "--db", db)  # at once, without waiting
+
+
+def test_file_in_use_is_waited_for(db):
+    """SQLite does not wait by itself if another program is writing when a file changes to WAL mode."""
+    writer = sqlite3.connect(db, isolation_level=None, check_same_thread=False)
+    writer.execute("create table t (x)")
+    ours = sqlite3.connect(db, isolation_level=None, timeout=10)
+    writer.execute("begin immediate")
+    timer = threading.Timer(0.3, writer.execute, ["commit"])
+    timer.start()
+    try:
+        assert _store.use_wal(ours).fetchone() == ("wal",)
+    finally:
+        timer.join()
+        writer.close()
+        ours.close()
 
 
 def test_runs_share_a_file(program, db):

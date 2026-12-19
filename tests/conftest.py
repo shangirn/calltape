@@ -132,13 +132,13 @@ class Program:
                 command = p.info["cmdline"] or []
                 # A virtual environment's python.exe starts the real one, which runs the collector.
                 try:
-                    if "calltape._collector" in command and self.socket in command:
+                    if "calltape._collector" in command and any(c.startswith(self.folder) for c in command):
                         if all(child.name() == "conhost.exe" for child in p.children()):
                             found.append(p.pid)
                 except psutil.NoSuchProcess:
                     pass
             return found
-        out = subprocess.run(["pgrep", "-f", f"calltape._collector .*{self.socket}"], capture_output=True, text=True)
+        out = subprocess.run(["pgrep", "-f", f"calltape._collector .*{self.folder}/"], capture_output=True, text=True)
         return [int(pid) for pid in out.stdout.split()]
 
     def calltape(self, *args):

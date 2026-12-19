@@ -215,6 +215,18 @@ def open_memory():
     return db
 
 
+def use_wal(db):
+    """Let the file be read while a run is in progress."""
+    deadline = time.monotonic() + LOCK_TIMEOUT
+    while True:
+        try:
+            return db.execute("pragma journal_mode = wal")
+        except sqlite3.OperationalError as e:  # SQLite does not always wait here if the file is in use
+            if e.sqlite_errorcode != sqlite3.SQLITE_BUSY or time.monotonic() > deadline:
+                raise
+        time.sleep(0.01)
+
+
 def open_file(path):
     os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))  # only the user may read new files
     db = sqlite3.connect(path, isolation_level=None, timeout=LOCK_TIMEOUT)
@@ -227,7 +239,7 @@ def open_file(path):
         db.execute("commit")
         if ours != (APPLICATION_ID, SCHEMA_VERSION):
             raise sqlite3.DatabaseError("not a compatible calltape file")
-        db.execute("pragma journal_mode = wal")  # can be read while a run is in progress
+        use_wal(db)
         db.execute("pragma synchronous = normal")
         return db
     except BaseException:

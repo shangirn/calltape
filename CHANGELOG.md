@@ -7,6 +7,7 @@ Versions follow [semantic versioning](https://semver.org).
 - Windows support
 - Fix: tracing started twice when Python read `calltape.pth` twice, as in some virtual environments on Windows
 - Fix: the collector could crash, losing a recording in memory, if a program ended while a command was reading it
+- Fix: a run could be missing from a `--db` file if several programs opened the file at the same moment
 
 ## 0.1.0 (2026-12-12)
 

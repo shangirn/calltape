@@ -58,7 +58,7 @@ FAULT = """
     def step(i): return i
     step(0)
     print("ready", flush=True); sys.stdin.readline()
-    print(sum(step(i) for i in range(30000)))
+    print(sum(step(i) for i in range(60000)))  # about twice what the socket buffers hold
     sys.exit(7)
     """
 
@@ -72,8 +72,8 @@ def test_collector_fault_does_not_affect_the_program(program, fault):
     (kill if fault == "kill" else freeze)(pid)
     started = time.monotonic()
     out, err = p.communicate("\n", timeout=60)
-    assert (p.returncode, out) == (7, "449985000\n")
-    assert time.monotonic() - started < 30  # not a wait for each of the 30,000 calls
+    assert (p.returncode, out) == (7, "1799970000\n")
+    assert time.monotonic() - started < 30  # not a wait for each of the 60,000 calls
     if fault == "kill":
         assert err.count("tracing stopped") == 1
     else:
@@ -82,7 +82,7 @@ def test_collector_fault_does_not_affect_the_program(program, fault):
         # The program could not say how much it dropped, so it must have warned instead.
         assert "may not be recorded" in err
         assert t.processes[0].status != "finished"
-        assert 0 < len(t.all("step")) < 30001
+        assert 0 < len(t.all("step")) < 60001
 
 
 def test_small_socket_buffers_lose_nothing(program):
@@ -172,7 +172,7 @@ def test_ends_survive_a_full_socket(program):
         def noise(i): return i
         def outer():
             print("ready", flush=True); sys.stdin.readline()
-            for i in range(30000): noise(i)
+            for i in range(60000): noise(i)
             return "done"
         outer()
         print("filled", flush=True); sys.stdin.readline(); time.sleep(0.5)
